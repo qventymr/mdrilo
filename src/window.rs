@@ -50,8 +50,9 @@ use windows::{
         UI::{
             HiDpi::{GetDpiForSystem, GetDpiForWindow},
             Input::KeyboardAndMouse::{
-                GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DOWN,
-                VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_SPACE, VK_UP,
+                GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_ADD, VK_CONTROL,
+                VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR,
+                VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_UP,
             },
             Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW},
             WindowsAndMessaging::*,
@@ -448,10 +449,10 @@ impl Viewer {
         self.sync_scroll_timer();
     }
 
-    fn zoom_wheel(&mut self, delta: i16, y: f32) {
+    fn change_zoom(&mut self, y: f32, change: impl FnOnce(&mut Zoom) -> bool) {
         if self.doc.as_ref().is_some_and(View::has_content)
             && !matches!(self.drag, Drag::Scrollbar { .. })
-            && self.zoom.wheel(delta)
+            && change(&mut self.zoom)
         {
             self.stop_wheel();
             self.stop_autoscroll();
@@ -887,6 +888,12 @@ impl Viewer {
                     clipboard(self.hwnd, doc.copy(selection));
                 }
             }
+            k if (k == VK_OEM_PLUS.0 || k == VK_ADD.0) && key_down(VK_CONTROL.0) => {
+                self.change_zoom(0.0, |zoom| zoom.step(1));
+            }
+            k if (k == VK_OEM_MINUS.0 || k == VK_SUBTRACT.0) && key_down(VK_CONTROL.0) => {
+                self.change_zoom(0.0, |zoom| zoom.step(-1));
+            }
             k if k == VK_UP.0 => self.scroll_to(self.scroll - 38.0),
             k if k == VK_DOWN.0 => self.scroll_to(self.scroll + 38.0),
             k if k == VK_PRIOR.0 => self.scroll_to(self.scroll - self.height * 0.88),
@@ -980,7 +987,7 @@ impl Viewer {
                     unsafe {
                         let _ = ScreenToClient(self.hwnd, &mut point);
                     }
-                    self.zoom_wheel(delta, point.y as f32 * 96.0 / self.dpi);
+                    self.change_zoom(point.y as f32 * 96.0 / self.dpi, |zoom| zoom.wheel(delta));
                 } else {
                     self.scroll_wheel(delta);
                 }

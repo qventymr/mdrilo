@@ -29,8 +29,13 @@ impl Zoom {
     pub fn wheel(&mut self, delta: i16) -> bool {
         let ticks = self.wheel_remainder + i32::from(delta);
         self.wheel_remainder = ticks % WHEEL_DELTA as i32;
-        let steps = ticks / WHEEL_DELTA as i32;
-        let next = (self.level as i32 + steps).clamp(0, ZOOM_LEVELS.len() as i32 - 1) as usize;
+        self.step(ticks / WHEEL_DELTA as i32)
+    }
+
+    pub fn step(&mut self, steps: i32) -> bool {
+        let next = (self.level as i32)
+            .saturating_add(steps)
+            .clamp(0, ZOOM_LEVELS.len() as i32 - 1) as usize;
         let changed = next != self.level;
         self.level = next;
         changed
@@ -87,6 +92,16 @@ mod tests {
         assert!(zoom.wheel(60));
         assert_eq!(zoom.scale(), 1.10);
         assert!(zoom.wheel(-120));
+        assert_eq!(zoom.scale(), 1.0);
+    }
+
+    #[test]
+    fn keyboard_steps_preserve_partial_wheel_ticks() {
+        let mut zoom = Zoom::default();
+        assert!(!zoom.wheel(-60));
+        assert!(zoom.step(1));
+        assert_eq!(zoom.scale(), 1.10);
+        assert!(zoom.wheel(-60));
         assert_eq!(zoom.scale(), 1.0);
     }
 
