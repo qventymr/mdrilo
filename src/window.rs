@@ -50,9 +50,9 @@ use windows::{
         UI::{
             HiDpi::{GetDpiForSystem, GetDpiForWindow},
             Input::KeyboardAndMouse::{
-                GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_ADD, VK_CONTROL,
-                VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR,
-                VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_UP,
+                GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_0, VK_ADD,
+                VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_NUMPAD0, VK_OEM_MINUS,
+                VK_OEM_PLUS, VK_PRIOR, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_UP,
             },
             Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW},
             WindowsAndMessaging::*,
@@ -63,6 +63,7 @@ use windows::{
 
 const FRAME_MILLISECONDS: i32 = 16;
 const SET_DEFAULT_COMMAND: usize = 0x0100;
+const RESET_ZOOM_COMMAND: usize = 0x0110;
 const MK_CONTROL: usize = 0x0008;
 
 thread_local! {
@@ -208,14 +209,19 @@ fn run_window(messages: &'static Messages) -> Result<()> {
         dark_frame(hwnd);
         DragAcceptFiles(hwnd, true);
         let menu = GetSystemMenu(hwnd, false);
-        let label: Vec<u16> = messages.set_default.encode_utf16().chain([0]).collect();
-        let _ = InsertMenuW(
-            menu,
-            SC_CLOSE,
-            MF_BYCOMMAND | MF_STRING,
-            SET_DEFAULT_COMMAND,
-            PCWSTR(label.as_ptr()),
-        );
+        for (command, label) in [
+            (RESET_ZOOM_COMMAND, messages.reset_zoom),
+            (SET_DEFAULT_COMMAND, messages.set_default),
+        ] {
+            let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
+            let _ = InsertMenuW(
+                menu,
+                SC_CLOSE,
+                MF_BYCOMMAND | MF_STRING,
+                command,
+                PCWSTR(label.as_ptr()),
+            );
+        }
         let mut viewer = Viewer {
             hwnd,
             messages,
@@ -894,6 +900,9 @@ impl Viewer {
             k if (k == VK_OEM_MINUS.0 || k == VK_SUBTRACT.0) && key_down(VK_CONTROL.0) => {
                 self.change_zoom(0.0, |zoom| zoom.step(-1));
             }
+            k if (k == VK_0.0 || k == VK_NUMPAD0.0) && key_down(VK_CONTROL.0) => {
+                self.change_zoom(0.0, Zoom::reset);
+            }
             k if k == VK_UP.0 => self.scroll_to(self.scroll - 38.0),
             k if k == VK_DOWN.0 => self.scroll_to(self.scroll + 38.0),
             k if k == VK_PRIOR.0 => self.scroll_to(self.scroll - self.height * 0.88),
@@ -917,6 +926,9 @@ impl Viewer {
 
     fn message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
+            WM_SYSCOMMAND if wparam.0 & 0xfff0 == RESET_ZOOM_COMMAND => {
+                self.change_zoom(0.0, Zoom::reset);
+            }
             WM_SYSCOMMAND if wparam.0 & 0xfff0 == SET_DEFAULT_COMMAND => {
                 if let Err(error) =
                     associations::open_default_settings(self.hwnd, self.messages.app_description)

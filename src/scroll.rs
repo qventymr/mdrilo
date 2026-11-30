@@ -40,6 +40,12 @@ impl Zoom {
         self.level = next;
         changed
     }
+
+    pub fn reset(&mut self) -> bool {
+        let changed = self.level != DEFAULT_ZOOM_LEVEL;
+        *self = Self::default();
+        changed
+    }
 }
 
 pub fn autoscroll_speed(distance: f32) -> f32 {
@@ -103,6 +109,18 @@ mod tests {
         assert_eq!(zoom.scale(), 1.10);
         assert!(zoom.wheel(-60));
         assert_eq!(zoom.scale(), 1.0);
+    }
+
+    #[test]
+    fn reset_restores_default_zoom_and_clears_partial_wheel_ticks() {
+        let mut zoom = Zoom::default();
+        assert!(zoom.step(-1));
+        assert!(!zoom.wheel(60));
+        assert!(zoom.reset());
+        assert_eq!(zoom.scale(), 1.0);
+        assert!(!zoom.wheel(60));
+        assert!(!zoom.reset());
+        assert!(!zoom.wheel(60));
     }
 
     #[test]
