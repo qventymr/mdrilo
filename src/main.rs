@@ -9,6 +9,8 @@ mod render;
 #[cfg(windows)]
 mod scroll;
 #[cfg(windows)]
+mod source;
+#[cfg(windows)]
 mod view;
 #[cfg(windows)]
 mod window;

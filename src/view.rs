@@ -1,5 +1,5 @@
 use crate::{
-    markdown::{Block, Kind, Style, Text},
+    markdown::{Block, Kind, Style, Text, parse},
     render::{Canvas, Color, Face, Glyphs, Graphics, Image, Rect, area},
 };
 use pulldown_cmark::Alignment;
@@ -91,10 +91,10 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(path: PathBuf, blocks: Vec<Block>, image_unavailable: &'static str) -> Self {
+    pub fn new(path: PathBuf, source: &str, image_unavailable: &'static str) -> Self {
         Self {
             path,
-            blocks,
+            blocks: parse(source.trim_start_matches('\u{feff}')),
             image_unavailable,
             pictures: HashMap::new(),
             runs: Vec::new(),
