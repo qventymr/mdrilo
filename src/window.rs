@@ -4,7 +4,7 @@ use crate::{
     markdown::Text,
     render::{Color, Face, Graphics, Rect, Surface, area},
     scroll::{AUTOSCROLL_DEAD_ZONE, WheelMotion, Zoom, autoscroll_speed},
-    source,
+    source::MarkdownSource,
     view::{Cursor, View, contains, local_path, url_text},
 };
 use pulldown_cmark::Alignment;
@@ -391,9 +391,9 @@ impl Viewer {
         self.drag = Drag::None;
         self.scroll = 0.0;
         self.zoom_anchor = 0.0;
-        match source::read(&path) {
+        match MarkdownSource::read(&path) {
             Ok(source) => {
-                self.doc = Some(View::new(path, &source, self.messages.image_unavailable));
+                self.doc = Some(View::new(path, source, self.messages.image_unavailable));
             }
             Err(error) => self.notice = Some(self.messages.file_error(&error)),
         }

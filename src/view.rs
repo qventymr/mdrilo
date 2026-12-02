@@ -1,6 +1,7 @@
 use crate::{
     markdown::{Block, Kind, Style, Text, parse},
     render::{Canvas, Color, Face, Glyphs, Graphics, Image, Rect, area},
+    source::{MarkdownSource, SaveError},
 };
 use pulldown_cmark::Alignment;
 use std::{
@@ -80,6 +81,7 @@ struct Picture {
 
 pub struct View {
     pub path: PathBuf,
+    source: MarkdownSource,
     blocks: Vec<Block>,
     image_unavailable: &'static str,
     pictures: HashMap<usize, Picture>,
@@ -91,10 +93,12 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(path: PathBuf, source: &str, image_unavailable: &'static str) -> Self {
+    pub fn new(path: PathBuf, source: MarkdownSource, image_unavailable: &'static str) -> Self {
+        let blocks = parse(source.text.trim_start_matches('\u{feff}'));
         Self {
             path,
-            blocks: parse(source.trim_start_matches('\u{feff}')),
+            source,
+            blocks,
             image_unavailable,
             pictures: HashMap::new(),
             runs: Vec::new(),
@@ -103,6 +107,14 @@ impl View {
             height: 0.0,
             cached: 0..0,
         }
+    }
+
+    pub fn save(&mut self, text: String) -> Result<bool, SaveError> {
+        if let Some(source) = self.source.save(&self.path, text)? {
+            *self = Self::new(self.path.clone(), source, self.image_unavailable);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn has_content(&self) -> bool {
