@@ -1,10 +1,11 @@
 use crate::{
     associations,
+    editor::{self, Editor},
     locale::{self, Messages},
     markdown::Text,
     render::{Color, Face, Graphics, Rect, Surface, area},
     scroll::{AUTOSCROLL_DEAD_ZONE, WheelMotion, Zoom, autoscroll_speed},
-    source::MarkdownSource,
+    source::{MarkdownSource, SaveError},
     view::{Cursor, View, contains, local_path, url_text},
 };
 use pulldown_cmark::Alignment;
@@ -52,8 +53,9 @@ use windows::{
             HiDpi::{GetDpiForSystem, GetDpiForWindow},
             Input::KeyboardAndMouse::{
                 GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_0, VK_ADD,
-                VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_NUMPAD0, VK_OEM_MINUS,
-                VK_OEM_PLUS, VK_PRIOR, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_UP,
+                VK_CONTROL, VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_HOME, VK_MENU, VK_NEXT,
+                VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_S, VK_SHIFT, VK_SPACE,
+                VK_SUBTRACT, VK_UP,
             },
             Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW},
             WindowsAndMessaging::*,
@@ -65,6 +67,8 @@ use windows::{
 const FRAME_MILLISECONDS: i32 = 16;
 const SET_DEFAULT_COMMAND: usize = 0x0100;
 const RESET_ZOOM_COMMAND: usize = 0x0110;
+const EDIT_COMMAND: usize = 0x0120;
+const SAVE_COMMAND: usize = 0x0130;
 const MK_CONTROL: usize = 0x0008;
 
 thread_local! {
@@ -111,6 +115,7 @@ struct Viewer {
     scroll_timer: OwnedHandle,
     scroll_tick: Option<Instant>,
     doc: Option<View>,
+    editor: Option<Editor>,
     notice: Option<String>,
     selection: Option<(Cursor, Cursor)>,
     drag: Drag,
@@ -197,7 +202,7 @@ fn run_window(messages: &'static Messages) -> Result<()> {
             WINDOW_EX_STYLE::default(),
             class,
             w!("mdrilo"),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             bounds.left,
             bounds.top,
             bounds.right - bounds.left,
@@ -211,6 +216,8 @@ fn run_window(messages: &'static Messages) -> Result<()> {
         DragAcceptFiles(hwnd, true);
         let menu = GetSystemMenu(hwnd, false);
         for (command, label) in [
+            (EDIT_COMMAND, messages.edit_markdown),
+            (SAVE_COMMAND, messages.save_markdown),
             (RESET_ZOOM_COMMAND, messages.reset_zoom),
             (SET_DEFAULT_COMMAND, messages.set_default),
         ] {
@@ -241,6 +248,7 @@ fn run_window(messages: &'static Messages) -> Result<()> {
             scroll_timer,
             scroll_tick: None,
             doc: None,
+            editor: None,
             notice: None,
             selection: None,
             drag: Drag::None,
@@ -280,11 +288,35 @@ fn run_window(messages: &'static Messages) -> Result<()> {
                 if message.message == WM_QUIT {
                     return Ok(());
                 }
-                let _ = TranslateMessage(&message);
-                DispatchMessageW(&message);
+                if !editor_shortcut(hwnd, &message) {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
             }
         }
     }
+}
+
+fn editor_shortcut(hwnd: HWND, message: &MSG) -> bool {
+    let command = match message.wParam.0 as u16 {
+        key if key == VK_E.0 => EDIT_COMMAND,
+        key if key == VK_S.0 => SAVE_COMMAND,
+        _ => return false,
+    };
+    if message.message != WM_KEYDOWN
+        || !key_down(VK_CONTROL.0)
+        || key_down(VK_MENU.0)
+        || key_down(VK_SHIFT.0)
+        || (message.hwnd != hwnd && !unsafe { IsChild(hwnd, message.hwnd) }.as_bool())
+    {
+        return false;
+    }
+    if message.lParam.0 & (1 << 30) == 0 {
+        unsafe {
+            SendMessageW(hwnd, WM_SYSCOMMAND, Some(WPARAM(command)), None);
+        }
+    }
+    true
 }
 
 fn initial_bounds() -> RECT {
@@ -352,6 +384,7 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
+        WM_CTLCOLOREDIT => return editor::colors(HDC(wparam.0 as *mut _)),
         WM_GETMINMAXINFO => {
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
             let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
@@ -373,6 +406,9 @@ unsafe extern "system" fn window_proc(
 
 impl Viewer {
     fn open(&mut self, path: PathBuf) {
+        if !self.leave_editor() {
+            return;
+        }
         self.stop_wheel();
         self.stop_autoscroll();
         let path = std::path::absolute(&path).unwrap_or(path);
@@ -398,6 +434,125 @@ impl Viewer {
             Err(error) => self.notice = Some(self.messages.file_error(&error)),
         }
         self.redraw();
+    }
+
+    fn toggle_editor(&mut self) {
+        if self.editor.is_some() {
+            if self.leave_editor() {
+                self.focus_document();
+            }
+            return;
+        }
+        let Some(doc) = &self.doc else {
+            return;
+        };
+        match Editor::new(self.hwnd, doc.source()) {
+            Ok(editor) => {
+                self.stop_wheel();
+                self.stop_autoscroll();
+                self.drag = Drag::None;
+                unsafe {
+                    if GetCapture() == self.hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                editor.show();
+                self.editor = Some(editor);
+            }
+            Err(error) => {
+                let message = self
+                    .messages
+                    .system_error(self.messages.edit_failed, error.code().0 as u32);
+                show_error(Some(self.hwnd), &message);
+            }
+        }
+    }
+
+    fn editor_text(&self, editor: &Editor) -> Option<String> {
+        match editor.text() {
+            Ok(text) => Some(text),
+            Err(error) => {
+                let message = self
+                    .messages
+                    .system_error(self.messages.read_edit_failed, error.code().0 as u32);
+                show_error(Some(self.hwnd), &message);
+                None
+            }
+        }
+    }
+
+    fn save_edit(&mut self, text: String) -> bool {
+        let (Some(doc), Some(editor)) = (&mut self.doc, &self.editor) else {
+            return false;
+        };
+        let message = match doc.save(text) {
+            Ok(changed) => {
+                if changed {
+                    self.selection = None;
+                }
+                editor.mark_saved();
+                return true;
+            }
+            Err(SaveError::Io(error)) => format!(
+                "{}\r\n{}",
+                self.messages.save_failed,
+                self.messages.file_error(&error)
+            ),
+            Err(SaveError::Changed) => self.messages.save_external_change.into(),
+            Err(SaveError::Backup(path)) => format!(
+                "{}\r\n{}\r\n{}",
+                self.messages.save_failed,
+                self.messages.save_backup,
+                path.display()
+            ),
+        };
+        show_error(Some(self.hwnd), &message);
+        false
+    }
+
+    fn leave_editor(&mut self) -> bool {
+        let Some(editor) = &self.editor else {
+            return true;
+        };
+        if editor.modified() {
+            let Some(text) = self.editor_text(editor) else {
+                return false;
+            };
+            if self.doc.as_ref().is_some_and(|doc| doc.source() != text) {
+                let question: Vec<u16> = self
+                    .messages
+                    .save_changes
+                    .encode_utf16()
+                    .chain([0])
+                    .collect();
+                let choice = unsafe {
+                    MessageBoxW(
+                        Some(self.hwnd),
+                        PCWSTR(question.as_ptr()),
+                        w!("mdrilo"),
+                        MB_YESNOCANCEL | MB_ICONWARNING,
+                    )
+                };
+                match choice {
+                    IDYES if self.save_edit(text) => (),
+                    IDNO => (),
+                    _ => return false,
+                }
+            }
+        }
+        self.editor = None;
+        self.redraw();
+        true
+    }
+
+    fn focus_document(&self) {
+        if let Some(editor) = &self.editor {
+            editor.focus();
+        } else {
+            unsafe {
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
     }
 
     fn redraw(&self) {
@@ -927,6 +1082,15 @@ impl Viewer {
 
     fn message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
+            WM_SYSCOMMAND if wparam.0 & 0xfff0 == EDIT_COMMAND => self.toggle_editor(),
+            WM_SYSCOMMAND if wparam.0 & 0xfff0 == SAVE_COMMAND => {
+                if let Some(editor) = &self.editor
+                    && editor.modified()
+                    && let Some(text) = self.editor_text(editor)
+                {
+                    self.save_edit(text);
+                }
+            }
             WM_SYSCOMMAND if wparam.0 & 0xfff0 == RESET_ZOOM_COMMAND => {
                 self.change_zoom(0.0, Zoom::reset);
             }
@@ -943,15 +1107,26 @@ impl Viewer {
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
                 let dc = unsafe { BeginPaint(self.hwnd, &mut paint) };
-                self.paint(dc);
+                if self.editor.is_none() {
+                    self.paint(dc);
+                }
                 unsafe {
                     let _ = EndPaint(self.hwnd, &paint);
                 }
             }
-            WM_PRINTCLIENT => self.paint(HDC(wparam.0 as *mut _)),
+            WM_PRINTCLIENT if self.editor.is_none() => self.paint(HDC(wparam.0 as *mut _)),
+            WM_CLOSE => {
+                if self.leave_editor() {
+                    return None;
+                }
+            }
+            WM_SETFOCUS if self.editor.is_some() => self.focus_document(),
             WM_SIZE => {
                 self.stop_wheel();
                 self.stop_autoscroll();
+                if let Some(editor) = &mut self.editor {
+                    editor.layout(self.hwnd);
+                }
                 self.redraw();
             }
             WM_DPICHANGED => {
@@ -968,6 +1143,9 @@ impl Viewer {
                         bounds.bottom - bounds.top,
                         SWP_NOACTIVATE | SWP_NOZORDER,
                     );
+                }
+                if let Some(editor) = &mut self.editor {
+                    editor.layout(self.hwnd);
                 }
                 self.redraw();
             }
@@ -988,11 +1166,10 @@ impl Viewer {
             WM_DROPFILES => {
                 if let Some(path) = dropped(HDROP(wparam.0 as *mut _)) {
                     self.open(path);
-                    unsafe {
-                        let _ = SetFocus(Some(self.hwnd));
-                    }
+                    self.focus_document();
                 }
             }
+            WM_MOUSEWHEEL if self.editor.is_some() => return None,
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as i16;
                 if wparam.0 & MK_CONTROL != 0 {

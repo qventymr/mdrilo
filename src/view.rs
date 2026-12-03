@@ -117,6 +117,10 @@ impl View {
         Ok(false)
     }
 
+    pub fn source(&self) -> &str {
+        &self.source.text
+    }
+
     pub fn has_content(&self) -> bool {
         !self.blocks.is_empty()
     }

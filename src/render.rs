@@ -6,7 +6,7 @@ use pulldown_cmark::Alignment;
 use std::{cell::OnceCell, ops::Range, os::windows::ffi::OsStrExt, path::Path};
 use windows::{
     Win32::{
-        Foundation::{GENERIC_READ, RECT},
+        Foundation::{COLORREF, GENERIC_READ, RECT},
         Graphics::{
             Direct2D::{Common::*, *},
             DirectWrite::*,
@@ -44,6 +44,13 @@ const COLORS: [u32; 16] = [
     0x17191f, 0xd2d7e3, 0xf1f3fa, 0x98a1b3, 0xb4bfff, 0x2a3048, 0x20242e, 0x343a48, 0x7d8aca,
     0x3b4874, 0x4a5265, 0xc9aafb, 0xabd7a3, 0xf0c092, 0x919caf, 0x93c9ef,
 ];
+
+impl Color {
+    pub fn colorref(self) -> COLORREF {
+        let rgb = COLORS[self as usize];
+        COLORREF(((rgb & 0xff0000) >> 16) | (rgb & 0x00ff00) | ((rgb & 0x0000ff) << 16))
+    }
+}
 
 fn rgba(value: u32) -> D2D1_COLOR_F {
     let channel = |shift| ((value >> shift) & 255u32) as f32 / 255.0;

@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod associations;
 #[cfg(windows)]
+mod editor;
+#[cfg(windows)]
 mod locale;
 #[cfg(windows)]
 mod render;
