@@ -31,6 +31,7 @@ pub struct Editor {
     pub hwnd: HWND,
     font: HFONT,
     dpi: i32,
+    reported_modified: bool,
 }
 
 impl Editor {
@@ -61,6 +62,7 @@ impl Editor {
             hwnd,
             font: HFONT::default(),
             dpi: 0,
+            reported_modified: false,
         };
         let styles = ES_EX_ALLOWEOL_CR | ES_EX_ALLOWEOL_LF | ES_EX_CONVERT_EOL_ON_PASTE;
         let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
@@ -115,10 +117,16 @@ impl Editor {
         unsafe { SendMessageW(self.hwnd, EM_GETMODIFY, None, None).0 != 0 }
     }
 
-    pub fn mark_saved(&self) {
+    pub fn modification_changed(&mut self) -> bool {
+        let modified = self.modified();
+        modified != std::mem::replace(&mut self.reported_modified, modified)
+    }
+
+    pub fn mark_saved(&mut self) {
         unsafe {
             SendMessageW(self.hwnd, EM_SETMODIFY, Some(WPARAM(0)), None);
         }
+        self.reported_modified = false;
     }
 
     pub fn text(&self) -> Result<String> {

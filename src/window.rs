@@ -61,7 +61,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, Error, PCWSTR, Result, w},
+    core::{BOOL, Error, PCWSTR, PWSTR, Result, w},
 };
 
 const FRAME_MILLISECONDS: i32 = 16;
@@ -256,6 +256,8 @@ fn run_window(messages: &'static Messages) -> Result<()> {
         };
         if let Some(path) = env::args_os().nth(1) {
             viewer.open(PathBuf::from(path));
+        } else {
+            viewer.update_edit_menu();
         }
         VIEWER.with(|slot| {
             *slot.borrow_mut() = Some(viewer);
@@ -412,15 +414,7 @@ impl Viewer {
         self.stop_wheel();
         self.stop_autoscroll();
         let path = std::path::absolute(&path).unwrap_or(path);
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        let title: Vec<u16> = name
-            .encode_wide()
-            .chain(" — mdrilo".encode_utf16())
-            .chain([0])
-            .collect();
-        unsafe {
-            let _ = SetWindowTextW(self.hwnd, PCWSTR(title.as_ptr()));
-        }
+        self.set_document_title(&path);
         self.doc = None;
         self.notice = None;
         self.selection = None;
@@ -433,7 +427,65 @@ impl Viewer {
             }
             Err(error) => self.notice = Some(self.messages.file_error(&error)),
         }
+        self.update_edit_menu();
         self.redraw();
+    }
+
+    fn set_document_title(&self, path: &Path) {
+        let mut title: Vec<u16> = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .encode_wide()
+            .collect();
+        if let Some(editor) = &self.editor {
+            if editor.modified() {
+                title.extend(" *".encode_utf16());
+            }
+            title.extend(" — ".encode_utf16());
+            title.extend(self.messages.edit_mode.encode_utf16());
+        }
+        title.extend(" — mdrilo".encode_utf16());
+        title.push(0);
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, PCWSTR(title.as_ptr()));
+        }
+    }
+
+    fn update_edit_menu(&self) {
+        let label = if self.editor.is_some() {
+            self.messages.show_preview
+        } else {
+            self.messages.edit_markdown
+        };
+        let mut label: Vec<u16> = label.encode_utf16().chain([0]).collect();
+        let edit_item = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_STRING | MIIM_STATE,
+            fState: if self.doc.is_some() {
+                MFS_ENABLED
+            } else {
+                MFS_DISABLED
+            },
+            dwTypeData: PWSTR(label.as_mut_ptr()),
+            ..Default::default()
+        };
+        let save_state = if self.editor.as_ref().is_some_and(Editor::modified) {
+            MF_ENABLED
+        } else {
+            MF_GRAYED
+        };
+        unsafe {
+            let menu = GetSystemMenu(self.hwnd, false);
+            let _ = SetMenuItemInfoW(menu, EDIT_COMMAND as u32, false, &edit_item);
+            let _ = EnableMenuItem(menu, SAVE_COMMAND as u32, MF_BYCOMMAND | save_state);
+        }
+    }
+
+    fn update_edit_chrome(&self) {
+        if let Some(doc) = &self.doc {
+            self.set_document_title(&doc.path);
+        }
+        self.update_edit_menu();
     }
 
     fn toggle_editor(&mut self) {
@@ -458,6 +510,7 @@ impl Viewer {
                 }
                 editor.show();
                 self.editor = Some(editor);
+                self.update_edit_chrome();
             }
             Err(error) => {
                 let message = self
@@ -482,7 +535,7 @@ impl Viewer {
     }
 
     fn save_edit(&mut self, text: String) -> bool {
-        let (Some(doc), Some(editor)) = (&mut self.doc, &self.editor) else {
+        let (Some(doc), Some(editor)) = (&mut self.doc, &mut self.editor) else {
             return false;
         };
         let message = match doc.save(text) {
@@ -491,6 +544,7 @@ impl Viewer {
                     self.selection = None;
                 }
                 editor.mark_saved();
+                self.update_edit_chrome();
                 return true;
             }
             Err(SaveError::Io(error)) => format!(
@@ -541,6 +595,7 @@ impl Viewer {
             }
         }
         self.editor = None;
+        self.update_edit_chrome();
         self.redraw();
         true
     }
@@ -1102,6 +1157,14 @@ impl Viewer {
                         .messages
                         .system_error(self.messages.default_settings_failed, error.code().0 as u32);
                     show_error(Some(self.hwnd), &message);
+                }
+            }
+            WM_COMMAND if wparam.0 >> 16 == EN_CHANGE as usize => {
+                if let Some(editor) = &mut self.editor
+                    && lparam.0 == editor.hwnd.0 as isize
+                    && editor.modification_changed()
+                {
+                    self.update_edit_chrome();
                 }
             }
             WM_PAINT => {
